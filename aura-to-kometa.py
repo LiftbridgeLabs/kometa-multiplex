@@ -21,7 +21,20 @@ import sys
 import urllib.request
 from collections import defaultdict
 
-ASSET_URL = "https://api.mediux.pro/assets/{}"
+# MediUX image host (https://docs.mediux.io/api/guides/image-urls.md). The old
+# https://api.mediux.pro/assets/<id> form no longer serves images.
+IMG_HOST = "https://img.mediux.io/assets"
+# Originals Plex can read as-is. Anything else (AVIF, or an extension AURA has
+# not recorded yet) falls back to MediUX's JPG copy, which exists for every
+# poster/backdrop/titlecard but is capped in size (e.g. 1000x1500 posters).
+PLEX_READABLE = {"jpg", "jpeg", "png", "webp"}
+
+
+def asset_url(image):
+    ext = (image.get("image_extension") or "").lower().lstrip(".")
+    if ext in PLEX_READABLE:
+        return f"{IMG_HOST}/original/{image['image_id']}.{ext}"
+    return f"{IMG_HOST}/jpg/{image['image_id']}.jpg"
 
 
 def load_tmdb_key(out_dir, explicit):
@@ -96,6 +109,9 @@ def export(db_path, out_dir, titlecards=True, tmdb_key=None):
                           AND mi.library_title = si.library_title
         ORDER BY si.last_downloaded""")
 
+    if_cols = {r["name"] for r in q(cur, "PRAGMA table_info(ImageFiles)")}
+    ext_col = "image_extension" if "image_extension" in if_cols else "'' AS image_extension"
+
     # tvdb id per media item, parsed from the series folder name {tvdb-123}
     tvdb = {}
     for r in q(cur, "SELECT media_item_id, location FROM Series"):
@@ -106,8 +122,9 @@ def export(db_path, out_dir, titlecards=True, tmdb_key=None):
     # merge selections per title; later saves win on conflicts (ORDER BY above)
     movies, shows, skipped = {}, {}, []
     for s in saved:
-        imgs = q(cur, """
-            SELECT image_id, image_type, image_season_number, image_episode_number
+        imgs = q(cur, f"""
+            SELECT image_id, image_type, image_season_number, image_episode_number,
+                   {ext_col}
             FROM ImageFiles
             WHERE poster_set_id = ? AND item_tmdb_id = ?""",
             (s["poster_set_id"], s["tmdb_id"]))
@@ -118,9 +135,9 @@ def export(db_path, out_dir, titlecards=True, tmdb_key=None):
         if s["type"] == "movie":
             entry = movies.setdefault(int(s["tmdb_id"]), {"_title": s["title"]})
             if s["poster_selected"] and by_type["poster"]:
-                entry["url_poster"] = ASSET_URL.format(by_type["poster"][0]["image_id"])
+                entry["url_poster"] = asset_url(by_type["poster"][0])
             if s["backdrop_selected"] and by_type["backdrop"]:
-                entry["url_background"] = ASSET_URL.format(by_type["backdrop"][0]["image_id"])
+                entry["url_background"] = asset_url(by_type["backdrop"][0])
             continue
 
         key = tvdb.get(s["mi_id"])
@@ -131,16 +148,16 @@ def export(db_path, out_dir, titlecards=True, tmdb_key=None):
             continue
         entry = shows.setdefault(key, {"_title": s["title"], "seasons": {}})
         if s["poster_selected"] and by_type["poster"]:
-            entry["url_poster"] = ASSET_URL.format(by_type["poster"][0]["image_id"])
+            entry["url_poster"] = asset_url(by_type["poster"][0])
         if s["backdrop_selected"] and by_type["backdrop"]:
-            entry["url_background"] = ASSET_URL.format(by_type["backdrop"][0]["image_id"])
+            entry["url_background"] = asset_url(by_type["backdrop"][0])
         for i in by_type["season_poster"]:
             n = i["image_season_number"]
             if n is None:
                 continue
             want = s["special_season_poster_selected"] if n == 0 else s["season_poster_selected"]
             if want:
-                entry["seasons"].setdefault(n, {})["url_poster"] = ASSET_URL.format(i["image_id"])
+                entry["seasons"].setdefault(n, {})["url_poster"] = asset_url(i)
         if titlecards and s["titlecard_selected"]:
             for i in by_type["titlecard"]:
                 sn, en = i["image_season_number"], i["image_episode_number"]
@@ -148,7 +165,7 @@ def export(db_path, out_dir, titlecards=True, tmdb_key=None):
                     continue
                 season = entry["seasons"].setdefault(sn, {})
                 season.setdefault("episodes", {})[en] = {
-                    "url_poster": ASSET_URL.format(i["image_id"])}
+                    "url_poster": asset_url(i)}
     con.close()
 
     def emit(fh, key, entry, is_show):
