@@ -79,10 +79,17 @@ def export(db_path, out_dir, titlecards=True, tmdb_key=None):
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     cur = con.cursor()
 
-    saved = q(cur, """
+    # AURA DB v32 dropped special_season_poster_selected: season_poster_selected
+    # now covers specials (season 0) too. Older DBs keep the separate flag.
+    si_cols = {r["name"] for r in q(cur, "PRAGMA table_info(SavedItems)")}
+    special = ("si.special_season_poster_selected"
+               if "special_season_poster_selected" in si_cols
+               else "si.season_poster_selected")
+
+    saved = q(cur, f"""
         SELECT si.tmdb_id, si.poster_set_id, si.poster_selected,
                si.backdrop_selected, si.season_poster_selected,
-               si.special_season_poster_selected, si.titlecard_selected,
+               {special} AS special_season_poster_selected, si.titlecard_selected,
                si.last_downloaded, mi.type, mi.title, mi.year, mi.id AS mi_id
         FROM SavedItems si
         JOIN MediaItems mi ON mi.tmdb_id = si.tmdb_id
